@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, Field, field_validator
 
 from ..database import orders_collection, sarees_collection
 
@@ -14,9 +14,16 @@ router = APIRouter(prefix="/sarees", tags=["sarees"])
 class OrderRequest(BaseModel):
     saree_id: str = Field(..., min_length=2)
     customer_name: str = Field(..., min_length=2, max_length=80)
-    customer_email: EmailStr
+    customer_email: str = Field(..., min_length=5, max_length=120)
     quantity: int = Field(default=1, ge=1, le=10)
     shipping_address: str = Field(..., min_length=10, max_length=250)
+
+    @field_validator("customer_email")
+    @classmethod
+    def validate_email(cls, value: str) -> str:
+        if "@" not in value or "." not in value.split("@")[-1]:
+            raise ValueError("Invalid email format")
+        return value.lower()
 
 
 @router.get("", response_model=List[Dict[str, Any]])
@@ -103,7 +110,7 @@ def place_order(order: OrderRequest) -> Dict[str, Any]:
 
 
 @router.get("/orders", response_model=List[Dict[str, Any]])
-def get_orders(customer_email: Optional[EmailStr] = None) -> List[Dict[str, Any]]:
+def get_orders(customer_email: Optional[str] = None) -> List[Dict[str, Any]]:
     query: Dict[str, Any] = {}
     if customer_email:
         query["customer_email"] = customer_email
