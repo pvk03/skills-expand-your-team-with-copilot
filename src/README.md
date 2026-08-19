@@ -1,11 +1,14 @@
-# Mergington High School Activities
+# Indian Saree Shop
 
-A super simple website application that allows students to view and sign up for extracurricular activities.
+A full-stack FastAPI + MongoDB saree shop application to browse Indian saree varieties and place orders.
 
 ## Features
 
-- View all available extracurricular activities
-- Sign up for activities
+- Browse a catalog of Indian saree varieties (Banarasi, Kanjivaram, Paithani, Patola, Bandhani, and more)
+- Filter by fabric, region, occasion, and maximum price
+- Search by saree name or description
+- Place customer orders with quantity and shipping details
+- Live stock tracking after each order
 
 ## Development Guide
 

@@ -1,128 +1,115 @@
-"""
-Endpoints for the High School Management System API
-"""
+"""Endpoints for saree catalog and order placement."""
 
-from fastapi import APIRouter, HTTPException, Query
-from fastapi.responses import RedirectResponse
-from typing import Dict, Any, Optional, List
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional
 
-from ..database import activities_collection, teachers_collection
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, EmailStr, Field
 
-router = APIRouter(
-    prefix="/activities",
-    tags=["activities"]
-)
+from ..database import orders_collection, sarees_collection
 
-@router.get("", response_model=Dict[str, Any])
-@router.get("/", response_model=Dict[str, Any])
-def get_activities(
-    day: Optional[str] = None,
-    start_time: Optional[str] = None,
-    end_time: Optional[str] = None
-) -> Dict[str, Any]:
-    """
-    Get all activities with their details, with optional filtering by day and time
-    
-    - day: Filter activities occurring on this day (e.g., 'Monday', 'Tuesday')
-    - start_time: Filter activities starting at or after this time (24-hour format, e.g., '14:30')
-    - end_time: Filter activities ending at or before this time (24-hour format, e.g., '17:00')
-    """
-    # Build the query based on provided filters
-    query = {}
-    
-    if day:
-        query["schedule_details.days"] = {"$in": [day]}
-    
-    if start_time:
-        query["schedule_details.start_time"] = {"$gte": start_time}
-    
-    if end_time:
-        query["schedule_details.end_time"] = {"$lte": end_time}
-    
-    # Query the database
-    activities = {}
-    for activity in activities_collection.find(query):
-        name = activity.pop('_id')
-        activities[name] = activity
-    
-    return activities
+router = APIRouter(prefix="/sarees", tags=["sarees"])
 
-@router.get("/days", response_model=List[str])
-def get_available_days() -> List[str]:
-    """Get a list of all days that have activities scheduled"""
-    # Aggregate to get unique days across all activities
-    pipeline = [
-        {"$unwind": "$schedule_details.days"},
-        {"$group": {"_id": "$schedule_details.days"}},
-        {"$sort": {"_id": 1}}  # Sort days alphabetically
-    ]
-    
-    days = []
-    for day_doc in activities_collection.aggregate(pipeline):
-        days.append(day_doc["_id"])
-    
-    return days
 
-@router.post("/{activity_name}/signup")
-def signup_for_activity(activity_name: str, email: str, teacher_username: Optional[str] = Query(None)):
-    """Sign up a student for an activity - requires teacher authentication"""
-    # Check teacher authentication
-    if not teacher_username:
-        raise HTTPException(status_code=401, detail="Authentication required for this action")
-    
-    teacher = teachers_collection.find_one({"_id": teacher_username})
-    if not teacher:
-        raise HTTPException(status_code=401, detail="Invalid teacher credentials")
-    
-    # Get the activity
-    activity = activities_collection.find_one({"_id": activity_name})
-    if not activity:
-        raise HTTPException(status_code=404, detail="Activity not found")
+class OrderRequest(BaseModel):
+    saree_id: str = Field(..., min_length=2)
+    customer_name: str = Field(..., min_length=2, max_length=80)
+    customer_email: EmailStr
+    quantity: int = Field(default=1, ge=1, le=10)
+    shipping_address: str = Field(..., min_length=10, max_length=250)
 
-    # Validate student is not already signed up
-    if email in activity["participants"]:
-        raise HTTPException(
-            status_code=400, detail="Already signed up for this activity")
 
-    # Add student to participants
-    result = activities_collection.update_one(
-        {"_id": activity_name},
-        {"$push": {"participants": email}}
+@router.get("", response_model=List[Dict[str, Any]])
+@router.get("/", response_model=List[Dict[str, Any]])
+def get_sarees(
+    q: Optional[str] = None,
+    fabric: Optional[str] = None,
+    region: Optional[str] = None,
+    occasion: Optional[str] = None,
+    max_price: Optional[int] = None,
+) -> List[Dict[str, Any]]:
+    query: Dict[str, Any] = {}
+
+    if q:
+        query["$or"] = [
+            {"name": {"$regex": q, "$options": "i"}},
+            {"description": {"$regex": q, "$options": "i"}},
+        ]
+    if fabric:
+        query["fabric"] = {"$regex": f"^{fabric}$", "$options": "i"}
+    if region:
+        query["region"] = {"$regex": f"^{region}$", "$options": "i"}
+    if occasion:
+        query["occasion"] = {"$regex": f"^{occasion}$", "$options": "i"}
+    if max_price is not None:
+        query["price_inr"] = {"$lte": max_price}
+
+    sarees: List[Dict[str, Any]] = []
+    for saree in sarees_collection.find(query).sort("price_inr", 1):
+        saree["id"] = saree.pop("_id")
+        sarees.append(saree)
+    return sarees
+
+
+@router.get("/meta/filters", response_model=Dict[str, List[str]])
+def get_filter_values() -> Dict[str, List[str]]:
+    def unique_values(field: str) -> List[str]:
+        return sorted(
+            [value for value in sarees_collection.distinct(field) if isinstance(value, str)]
+        )
+
+    return {
+        "fabrics": unique_values("fabric"),
+        "regions": unique_values("region"),
+        "occasions": unique_values("occasion"),
+    }
+
+
+@router.post("/orders")
+def place_order(order: OrderRequest) -> Dict[str, Any]:
+    saree = sarees_collection.find_one({"_id": order.saree_id})
+    if not saree:
+        raise HTTPException(status_code=404, detail="Saree not found")
+
+    if saree["stock"] < order.quantity:
+        raise HTTPException(status_code=400, detail="Insufficient stock")
+
+    stock_update = sarees_collection.update_one(
+        {"_id": order.saree_id, "stock": {"$gte": order.quantity}},
+        {"$inc": {"stock": -order.quantity}},
     )
+    if stock_update.modified_count == 0:
+        raise HTTPException(status_code=400, detail="Stock changed, please retry")
 
-    if result.modified_count == 0:
-        raise HTTPException(status_code=500, detail="Failed to update activity")
-    
-    return {"message": f"Signed up {email} for {activity_name}"}
+    total_price = saree["price_inr"] * order.quantity
+    order_data = {
+        "saree_id": order.saree_id,
+        "saree_name": saree["name"],
+        "customer_name": order.customer_name,
+        "customer_email": order.customer_email,
+        "quantity": order.quantity,
+        "shipping_address": order.shipping_address,
+        "total_price_inr": total_price,
+        "status": "confirmed",
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    result = orders_collection.insert_one(order_data)
 
-@router.post("/{activity_name}/unregister")
-def unregister_from_activity(activity_name: str, email: str, teacher_username: Optional[str] = Query(None)):
-    """Remove a student from an activity - requires teacher authentication"""
-    # Check teacher authentication
-    if not teacher_username:
-        raise HTTPException(status_code=401, detail="Authentication required for this action")
-    
-    teacher = teachers_collection.find_one({"_id": teacher_username})
-    if not teacher:
-        raise HTTPException(status_code=401, detail="Invalid teacher credentials")
-    
-    # Get the activity
-    activity = activities_collection.find_one({"_id": activity_name})
-    if not activity:
-        raise HTTPException(status_code=404, detail="Activity not found")
+    return {
+        "order_id": str(result.inserted_id),
+        "message": f"Order placed for {order.quantity} x {saree['name']}",
+        "total_price_inr": total_price,
+    }
 
-    # Validate student is signed up
-    if email not in activity["participants"]:
-        raise HTTPException(
-            status_code=400, detail="Not registered for this activity")
 
-    # Remove student from participants
-    result = activities_collection.update_one(
-        {"_id": activity_name},
-        {"$pull": {"participants": email}}
-    )
+@router.get("/orders", response_model=List[Dict[str, Any]])
+def get_orders(customer_email: Optional[EmailStr] = None) -> List[Dict[str, Any]]:
+    query: Dict[str, Any] = {}
+    if customer_email:
+        query["customer_email"] = customer_email
 
-    if result.modified_count == 0:
-        raise HTTPException(status_code=500, detail="Failed to update activity")
-    
-    return {"message": f"Unregistered {email} from {activity_name}"}
+    orders: List[Dict[str, Any]] = []
+    for order in orders_collection.find(query).sort("created_at", -1):
+        order["id"] = str(order.pop("_id"))
+        orders.append(order)
+    return orders

@@ -59,10 +59,12 @@ These dependencies will be installed when you run `pip install -r src/requiremen
 
 ### API Endpoints
 
-| Method | Endpoint                                                          | Description                                                         |
-| ------ | ----------------------------------------------------------------- | ------------------------------------------------------------------- |
-| GET    | `/activities`                                                     | Get all activities with their details and current participant count |
-| POST   | `/activities/{activity_name}/signup?email=student@mergington.edu` | Sign up for an activity                                             |
+| Method | Endpoint           | Description                              |
+| ------ | ------------------ | ---------------------------------------- |
+| GET    | `/sarees`          | List sarees with optional catalog filters |
+| GET    | `/sarees/meta/filters` | List available filter values         |
+| POST   | `/sarees/orders`   | Place an order for a saree               |
+| GET    | `/sarees/orders`   | List placed orders (optionally by email) |
 
 > [!IMPORTANT]
-> All data is stored in memory, which means data will be reset when the server restarts.
+> Data is stored in MongoDB and seeded with sample saree inventory when empty.
