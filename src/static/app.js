@@ -35,11 +35,19 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   async function loadFilters() {
-    const response = await fetch("/sarees/meta/filters");
-    const data = await response.json();
-    populateSelect(fabricFilter, data.fabrics || []);
-    populateSelect(regionFilter, data.regions || []);
-    populateSelect(occasionFilter, data.occasions || []);
+    try {
+      const response = await fetch("/sarees/meta/filters");
+      if (!response.ok) {
+        throw new Error("Failed to load filters");
+      }
+      const data = await response.json();
+      populateSelect(fabricFilter, data.fabrics || []);
+      populateSelect(regionFilter, data.regions || []);
+      populateSelect(occasionFilter, data.occasions || []);
+    } catch (error) {
+      showMessage("Unable to load filter options.", "error");
+      throw error;
+    }
   }
 
   function openOrderModal(saree) {
@@ -66,30 +74,45 @@ document.addEventListener("DOMContentLoaded", () => {
   function renderSarees(sarees) {
     sareesGrid.innerHTML = "";
     if (sarees.length === 0) {
-      sareesGrid.innerHTML = `<div class="empty">No sarees found for selected filters.</div>`;
+      const emptyState = document.createElement("div");
+      emptyState.className = "empty";
+      emptyState.textContent = "No sarees found for selected filters.";
+      sareesGrid.appendChild(emptyState);
       return;
     }
 
     sarees.forEach((saree) => {
       const card = document.createElement("article");
       card.className = "card";
-      card.innerHTML = `
-        <h3>${saree.name}</h3>
-        <p>${saree.description}</p>
-        <p><strong>Region:</strong> ${saree.region}</p>
-        <p><strong>Fabric:</strong> ${saree.fabric}</p>
-        <p><strong>Occasion:</strong> ${saree.occasion}</p>
-        <p><strong>Price:</strong> ${formatPrice(saree.price_inr)}</p>
-        <p><strong>Stock:</strong> ${saree.stock}</p>
-        <button ${saree.stock < 1 ? "disabled" : ""}>
-          ${saree.stock < 1 ? "Out of Stock" : "Buy Now"}
-        </button>
-      `;
+      const title = document.createElement("h3");
+      title.textContent = saree.name;
+      card.appendChild(title);
 
-      const button = card.querySelector("button");
+      const description = document.createElement("p");
+      description.textContent = saree.description;
+      card.appendChild(description);
+
+      const infoLines = [
+        `Region: ${saree.region}`,
+        `Fabric: ${saree.fabric}`,
+        `Occasion: ${saree.occasion}`,
+        `Price: ${formatPrice(saree.price_inr)}`,
+        `Stock: ${saree.stock}`,
+      ];
+
+      infoLines.forEach((line) => {
+        const info = document.createElement("p");
+        info.textContent = line;
+        card.appendChild(info);
+      });
+
+      const button = document.createElement("button");
+      button.textContent = saree.stock < 1 ? "Out of Stock" : "Buy Now";
+      button.disabled = saree.stock < 1;
       if (saree.stock > 0) {
         button.addEventListener("click", () => openOrderModal(saree));
       }
+      card.appendChild(button);
       sareesGrid.appendChild(card);
     });
   }
@@ -98,13 +121,27 @@ document.addEventListener("DOMContentLoaded", () => {
     const query = getFilterQuery();
     const url = query ? `/sarees?${query}` : "/sarees";
     const response = await fetch(url);
+    if (!response.ok) {
+      throw new Error("Failed to load sarees");
+    }
     const sarees = await response.json();
     renderSarees(sarees);
   }
 
-  applyButton.addEventListener("click", loadSarees);
+  async function safelyLoadSarees() {
+    try {
+      await loadSarees();
+    } catch (error) {
+      console.error(error);
+      showMessage("Unable to load saree catalog. Please try again.", "error");
+    }
+  }
+
+  applyButton.addEventListener("click", safelyLoadSarees);
   searchInput.addEventListener("keydown", (event) => {
-    if (event.key === "Enter") loadSarees();
+    if (event.key === "Enter") {
+      safelyLoadSarees();
+    }
   });
 
   closeModalButton.addEventListener("click", closeOrderModal);
@@ -114,32 +151,39 @@ document.addEventListener("DOMContentLoaded", () => {
 
   orderForm.addEventListener("submit", async (event) => {
     event.preventDefault();
-    const payload = {
-      saree_id: orderSareeId.value,
-      customer_name: document.getElementById("customer-name").value.trim(),
-      customer_email: document.getElementById("customer-email").value.trim(),
-      quantity: Number(document.getElementById("order-quantity").value),
-      shipping_address: document.getElementById("shipping-address").value.trim(),
-    };
+    try {
+      const payload = {
+        saree_id: orderSareeId.value,
+        customer_name: document.getElementById("customer-name").value.trim(),
+        customer_email: document.getElementById("customer-email").value.trim(),
+        quantity: Number(document.getElementById("order-quantity").value),
+        shipping_address: document
+          .getElementById("shipping-address")
+          .value.trim(),
+      };
 
-    const response = await fetch("/sarees/orders", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-    const result = await response.json();
+      const response = await fetch("/sarees/orders", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const result = await response.json();
 
-    if (!response.ok) {
-      showMessage(result.detail || "Failed to place order.", "error");
-      return;
+      if (!response.ok) {
+        showMessage(result.detail || "Failed to place order.", "error");
+        return;
+      }
+
+      showMessage(
+        `${result.message}. Total: ${formatPrice(result.total_price_inr)}`,
+        "success"
+      );
+      closeOrderModal();
+      await safelyLoadSarees();
+    } catch (error) {
+      console.error(error);
+      showMessage("Unable to place order. Please try again.", "error");
     }
-
-    showMessage(
-      `${result.message}. Total: ${formatPrice(result.total_price_inr)}`,
-      "success"
-    );
-    closeOrderModal();
-    await loadSarees();
   });
 
   (async () => {
@@ -148,7 +192,7 @@ document.addEventListener("DOMContentLoaded", () => {
       await loadSarees();
     } catch (error) {
       console.error(error);
-      showMessage("Unable to load saree catalog. Please try again.", "error");
+      showMessage("Unable to initialize the shop. Please try again.", "error");
     }
   })();
 });

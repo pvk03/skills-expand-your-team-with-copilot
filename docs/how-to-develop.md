@@ -64,7 +64,6 @@ These dependencies will be installed when you run `pip install -r src/requiremen
 | GET    | `/sarees`          | List sarees with optional catalog filters |
 | GET    | `/sarees/meta/filters` | List available filter values         |
 | POST   | `/sarees/orders`   | Place an order for a saree               |
-| GET    | `/sarees/orders`   | List placed orders (optionally by email) |
 
 > [!IMPORTANT]
 > Data is stored in MongoDB and seeded with sample saree inventory when empty.

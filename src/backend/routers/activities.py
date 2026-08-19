@@ -1,6 +1,7 @@
 """Endpoints for saree catalog and order placement."""
 
 from datetime import datetime, timezone
+import re
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException
@@ -14,14 +15,19 @@ router = APIRouter(prefix="/sarees", tags=["sarees"])
 class OrderRequest(BaseModel):
     saree_id: str = Field(..., min_length=2)
     customer_name: str = Field(..., min_length=2, max_length=80)
-    customer_email: str = Field(..., min_length=5, max_length=120)
+    customer_email: str = Field(...)
     quantity: int = Field(default=1, ge=1, le=10)
     shipping_address: str = Field(..., min_length=10, max_length=250)
 
     @field_validator("customer_email")
     @classmethod
     def validate_email(cls, value: str) -> str:
-        if "@" not in value or "." not in value.split("@")[-1]:
+        email_pattern = (
+            r"^[A-Za-z0-9._%+-]{2,64}@"
+            r"(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+"
+            r"[A-Za-z]{2,}$"
+        )
+        if not re.match(email_pattern, value):
             raise ValueError("Invalid email format")
         return value.lower()
 
@@ -38,16 +44,17 @@ def get_sarees(
     query: Dict[str, Any] = {}
 
     if q:
+        safe_query = re.escape(q)
         query["$or"] = [
-            {"name": {"$regex": q, "$options": "i"}},
-            {"description": {"$regex": q, "$options": "i"}},
+            {"name": {"$regex": safe_query, "$options": "i"}},
+            {"description": {"$regex": safe_query, "$options": "i"}},
         ]
     if fabric:
-        query["fabric"] = {"$regex": f"^{fabric}$", "$options": "i"}
+        query["fabric"] = fabric
     if region:
-        query["region"] = {"$regex": f"^{region}$", "$options": "i"}
+        query["region"] = region
     if occasion:
-        query["occasion"] = {"$regex": f"^{occasion}$", "$options": "i"}
+        query["occasion"] = occasion
     if max_price is not None:
         query["price_inr"] = {"$lte": max_price}
 
@@ -78,17 +85,15 @@ def place_order(order: OrderRequest) -> Dict[str, Any]:
     if not saree:
         raise HTTPException(status_code=404, detail="Saree not found")
 
-    if saree["stock"] < order.quantity:
-        raise HTTPException(status_code=400, detail="Insufficient stock")
-
     stock_update = sarees_collection.update_one(
         {"_id": order.saree_id, "stock": {"$gte": order.quantity}},
         {"$inc": {"stock": -order.quantity}},
     )
     if stock_update.modified_count == 0:
-        raise HTTPException(status_code=400, detail="Stock changed, please retry")
+        raise HTTPException(status_code=400, detail="Insufficient stock")
 
     total_price = saree["price_inr"] * order.quantity
+
     order_data = {
         "saree_id": order.saree_id,
         "saree_name": saree["name"],
@@ -100,23 +105,17 @@ def place_order(order: OrderRequest) -> Dict[str, Any]:
         "status": "confirmed",
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
-    result = orders_collection.insert_one(order_data)
+    try:
+        result = orders_collection.insert_one(order_data)
+    except Exception as exc:  # pragma: no cover - defensive rollback
+        sarees_collection.update_one(
+            {"_id": order.saree_id},
+            {"$inc": {"stock": order.quantity}},
+        )
+        raise HTTPException(status_code=500, detail="Failed to create order") from exc
 
     return {
         "order_id": str(result.inserted_id),
         "message": f"Order placed for {order.quantity} x {saree['name']}",
         "total_price_inr": total_price,
     }
-
-
-@router.get("/orders", response_model=List[Dict[str, Any]])
-def get_orders(customer_email: Optional[str] = None) -> List[Dict[str, Any]]:
-    query: Dict[str, Any] = {}
-    if customer_email:
-        query["customer_email"] = customer_email
-
-    orders: List[Dict[str, Any]] = []
-    for order in orders_collection.find(query).sort("created_at", -1):
-        order["id"] = str(order.pop("_id"))
-        orders.append(order)
-    return orders
